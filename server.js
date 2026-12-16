@@ -35,11 +35,20 @@ function newId() { return crypto.randomBytes(18).toString("hex"); }
 function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) { return `${salt}:${crypto.scryptSync(String(password), salt, 64).toString("hex")}`; }
 function verifyPassword(password, stored) { try { const [salt, hash] = String(stored).split(":"); const actual = crypto.scryptSync(String(password), salt, 64).toString("hex"); return crypto.timingSafeEqual(Buffer.from(actual,"hex"), Buffer.from(hash,"hex")); } catch { return false; } }
 function sign(v) { return crypto.createHmac("sha256", SESSION_SECRET).update(v).digest("hex"); }
-function setSession(res, user) { const payload = Buffer.from(JSON.stringify({id:user.id,email:user.email,name:user.name})).toString("base64url"); res.setHeader("Set-Cookie", `ds_session=${payload}.${sign(payload)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`); }
-function getSession(req) { const cookie=(req.headers.cookie||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("ds_session=")); if(!cookie)return null; const token=cookie.slice(11), dot=token.lastIndexOf("."); if(dot<1)return null; const payload=token.slice(0,dot), sig=token.slice(dot+1), expected=sign(payload); if(sig.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(expected)))return null; try{return JSON.parse(Buffer.from(payload,"base64url").toString("utf8"));}catch{return null;} }
+function setSession(res, user) { const payload = Buffer.from(JSON.stringify({id:user.id,email:user.email,name:user.name,exp:Date.now()+86400000})).toString("base64url"); res.setHeader("Set-Cookie", `ds_session=${payload}.${sign(payload)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400`); }
+function getSession(req) { const cookie=(req.headers.cookie||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("ds_session=")); if(!cookie)return null; const token=cookie.slice(11), dot=token.lastIndexOf("."); if(dot<1)return null; const payload=token.slice(0,dot), sig=token.slice(dot+1), expected=sign(payload); if(sig.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(expected)))return null; try{const session=JSON.parse(Buffer.from(payload,"base64url").toString("utf8"));return session.exp>Date.now()?session:null;}catch{return null;} }
 function currentUser(req){ const s=getSession(req); return s ? db.users[s.id] || null : null; }
 function auth(req,res,next){ const user=currentUser(req); if(!user)return res.status(401).json({error:"Войдите в аккаунт."}); if(user.blocked)return res.status(403).json({error:"Аккаунт заблокирован."}); req.user=user; next(); }
-function admin(req,res,next){ const user=currentUser(req); if(!user)return res.status(401).json({error:"Войдите в аккаунт."}); const ok=(ADMIN_EMAIL && user.email===ADMIN_EMAIL) || (SITE_USER && SITE_PASSWORD && user.email===SITE_USER); if(!ok)return res.status(403).json({error:"Нет доступа администратора."}); req.user=user; next(); }
+function admin(req,res,next){
+ const header=req.get("authorization")||"";
+ const expected=Buffer.from(SITE_USER+":"+SITE_PASSWORD);
+ let actual=Buffer.alloc(0);
+ if(header.startsWith("Basic ")) actual=Buffer.from(header.slice(6),"base64");
+ if(!SITE_USER||SITE_PASSWORD.length<16||actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected)){
+ res.set("WWW-Authenticate",'Basic realm="DS Admin", charset="UTF-8"');return res.status(401).send("Administrator authentication required");
+ }
+ req.user={email:"owner"};next();
+}
 function generationCost(duration,audio,quality){ const d=Number(duration); if(![5,10,15].includes(d))throw new Error("Длительность: 5, 10 или 15 секунд."); let cost=d; if(audio)cost=Math.ceil(cost*1.5); if(quality==="pro")cost=Math.ceil(cost*1.25); return cost; }
 const generationLocks=new Set();
 function ledger(userId,type,credits,meta={}){ db.ledger.unshift({id:newId(),userId,type,credits,meta,createdAt:new Date().toISOString()}); db.ledger=db.ledger.slice(0,10000); }
@@ -56,17 +65,39 @@ app.post("/api/stripe/webhook", express.raw({type:"application/json"}), (req,res
   res.json({received:true});
 });
 app.use(express.json({limit:"2mb"}));
+app.use((req,res,next)=>{
+ res.set("X-Content-Type-Options","nosniff");res.set("X-Frame-Options","DENY");res.set("Referrer-Policy","no-referrer");
+ if(!["GET","HEAD","OPTIONS"].includes(req.method)){
+ const origin=req.get("origin");const allowed=PUBLIC_URL||"https://dilshod-ai-video.onrender.com";
+ if(origin!==allowed)return res.status(403).json({error:"Invalid origin"});
+ }
+ next();
+});
+const attempts=new Map();
+app.use(["/api/auth/login","/api/auth/register","/api/admin","/admin"],(req,res,next)=>{
+ const now=Date.now();for(const [k,v] of attempts)if(v.until<now)attempts.delete(k);
+ const key=req.ip;const v=attempts.get(key)||{count:0,until:now+60000};
+ if(v.count>=30)return res.status(429).send("Too many requests");
+ v.count++;attempts.set(key,v);next();
+});
+app.set("trust proxy",1);
+app.use(["/admin","/admin.html"],admin);
+app.use("/api/generate",(req,res,next)=>{
+ if(process.env.ENABLE_PAID_GENERATION!=="true")return res.status(503).json({error:"Генерация отключена владельцем."});
+ // Fail closed on the free ephemeral filesystem; a durable budget store is required before enabling.
+ return res.status(503).json({error:"Требуется постоянное хранилище лимитов расходов."});
+});
 app.use(express.static(path.join(__dirname,"public")));
 
-app.get("/api/health",(req,res)=>res.json({ok:true,configured:Boolean(FAL_KEY),stripeConfigured:Boolean(STRIPE_SECRET_KEY),webhookConfigured:Boolean(STRIPE_WEBHOOK_SECRET),ownerLock:false,customerAccounts:true,credits:true}));
+app.get("/api/health",(req,res)=>res.json({ok:true,configured:Boolean(FAL_KEY),stripeConfigured:Boolean(STRIPE_SECRET_KEY),webhookConfigured:Boolean(STRIPE_WEBHOOK_SECRET),ownerLock:true,customerAccounts:true,credits:true}));
 app.get("/api/me",(req,res)=>{ const user=currentUser(req); if(!user)return res.json({logged:false}); res.json({logged:true,user:{id:user.id,name:user.name,email:user.email,credits:Number(user.credits||0),blocked:Boolean(user.blocked),purchases:(user.purchases||[]).slice(0,20)}}); });
 
 app.post("/api/auth/register",(req,res)=>{ const {name,email,password}=req.body||{}, normalized=String(email||"").trim().toLowerCase(); if(!normalized||!password||String(password).length<8)return res.status(400).json({error:"Email и пароль минимум 8 символов обязательны."}); if(Object.values(db.users).some(u=>u.email===normalized))return res.status(409).json({error:"Этот email уже зарегистрирован."}); const user={id:newId(),name:String(name||"User").trim().slice(0,60)||"User",email:normalized,passwordHash:hashPassword(password),credits:0,purchases:[],blocked:false}; db.users[user.id]=user; ledger(user.id,"signup",0); saveDb(); setSession(res,user); res.json({ok:true,user:{id:user.id,name:user.name,email:user.email,credits:0}}); });
 app.post("/api/auth/login",(req,res)=>{ const normalized=String(req.body?.email||"").trim().toLowerCase(), user=Object.values(db.users).find(u=>u.email===normalized); if(!user||!verifyPassword(req.body?.password||"",user.passwordHash))return res.status(401).json({error:"Неверный email или пароль."}); if(user.blocked)return res.status(403).json({error:"Аккаунт заблокирован."}); setSession(res,user); res.json({ok:true,user:{id:user.id,name:user.name,email:user.email,credits:Number(user.credits||0)}}); });
-app.post("/api/auth/logout",(req,res)=>{res.setHeader("Set-Cookie","ds_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");res.json({ok:true});});
+app.post("/api/auth/logout",(req,res)=>{res.setHeader("Set-Cookie","ds_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");res.json({ok:true});});
 
 app.get("/api/packages",(req,res)=>res.json(PACKAGES));
-app.post("/api/stripe/create-checkout-session",auth,async(req,res)=>{ try{ if(!stripe)return res.status(503).json({error:"Stripe не настроен."}); const pkg=PACKAGES[req.body?.packageId]; if(!pkg)return res.status(400).json({error:"Неизвестный пакет."}); const base=PUBLIC_URL||`${req.protocol}://${req.get("host")}`; const session=await stripe.checkout.sessions.create({mode:"payment",line_items:[{price_data:{currency:"eur",product_data:{name:`DILSHOD AI VIDEO — ${pkg.credits} CR`},unit_amount:Math.round(pkg.eur*100)},quantity:1}],customer_email:req.user.email,client_reference_id:req.user.id,metadata:{user_id:req.user.id,package_id:req.body.packageId},success_url:`${base}/?payment=success`,cancel_url:`${base}/?payment=cancelled`}); res.json({url:session.url}); }catch(err){console.error("STRIPE_CHECKOUT_ERROR",err);res.status(500).json({error:"Не удалось создать оплату Stripe."});} });
+app.post("/api/stripe/create-checkout-session",auth,async(req,res)=>{ try{ if(true)return res.status(503).json({error:"Оплата временно отключена."}); if(!stripe)return res.status(503).json({error:"Stripe не настроен."}); const pkg=PACKAGES[req.body?.packageId]; if(!pkg)return res.status(400).json({error:"Неизвестный пакет."}); const base=PUBLIC_URL||`${req.protocol}://${req.get("host")}`; const session=await stripe.checkout.sessions.create({mode:"payment",line_items:[{price_data:{currency:"eur",product_data:{name:`DILSHOD AI VIDEO — ${pkg.credits} CR`},unit_amount:Math.round(pkg.eur*100)},quantity:1}],customer_email:req.user.email,client_reference_id:req.user.id,metadata:{user_id:req.user.id,package_id:req.body.packageId},success_url:`${base}/?payment=success`,cancel_url:`${base}/?payment=cancelled`}); res.json({url:session.url}); }catch(err){console.error("STRIPE_CHECKOUT_ERROR",err);res.status(500).json({error:"Не удалось создать оплату Stripe."});} });
 
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:50*1024*1024}});
 async function uploadImageToFal(file){return fal.storage.upload(new File([file.buffer],file.originalname||"image.jpg",{type:file.mimetype}));}

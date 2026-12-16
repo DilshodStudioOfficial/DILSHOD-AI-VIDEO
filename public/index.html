@@ -1,0 +1,164 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DILSHOD STUDIO AI VIDEO</title>
+<style>
+*{box-sizing:border-box}
+body{
+margin:0;
+background:#090909;
+color:white;
+font-family:Arial,sans-serif;
+}
+header{
+padding:22px;
+border-bottom:1px solid #d4af37;
+display:flex;
+align-items:center;
+gap:15px;
+}
+.logo{
+color:#d4af37;
+font-size:35px;
+font-weight:bold;
+border:2px solid #d4af37;
+border-radius:12px;
+padding:10px;
+}
+main{
+max-width:950px;
+margin:auto;
+padding:25px;
+}
+h1,h2{color:#d4af37}
+.panel{
+background:#171717;
+border:1px solid #514426;
+border-radius:18px;
+padding:25px;
+margin-bottom:20px;
+}
+textarea,select,input{
+width:100%;
+padding:15px;
+margin:10px 0;
+background:#222;
+color:white;
+border:1px solid #555;
+border-radius:10px;
+font-size:16px;
+}
+button{
+width:100%;
+padding:18px;
+background:linear-gradient(135deg,#d4af37,#ffe29a);
+color:black;
+border:0;
+border-radius:12px;
+font-size:18px;
+font-weight:bold;
+}
+button:disabled{opacity:.5}
+#status{color:#4ade80}
+footer{
+text-align:center;
+padding:25px;
+color:#aaa;
+}
+</style>
+</head>
+<body>
+<header>
+<div class="logo">DS</div>
+<strong>DILSHOD STUDIO AI VIDEO</strong>
+</header>
+<main>
+<h1>AI VIDEO GENERATOR</h1>
+<p>Создавай видео с искусственным интеллектом</p>
+<p id="status">Проверка сервера...</p>
+
+<div class="panel">
+<h2>Создание видео</h2>
+
+<label>Язык видео</label>
+<select>
+<option>Русский</option>
+<option>O'zbekcha</option>
+<option>Тоҷикӣ</option>
+<option>English</option>
+</select>
+
+<label>Тип генерации</label>
+<select>
+<option>Текст в видео</option>
+<option>Фото в видео</option>
+</select>
+
+<label>Описание видео</label>
+<textarea rows="6"
+placeholder="Опишите видео, которое хотите создать...">
+</textarea>
+
+<label>Загрузить фотографию</label>
+<input type="file" accept="image/*">
+
+<label>Продолжительность</label>
+<select>
+<option>5 секунд</option>
+<option>10 секунд</option>
+<option disabled>30 секунд — скоро</option>
+<option disabled>1 минута — скоро</option>
+<option disabled>3 минуты — скоро</option>
+<option disabled>5 минут — скоро</option>
+</select>
+
+<label>Качество видео</label>
+<select>
+<option>720p</option>
+<option>1080p</option>
+<option disabled>4K — скоро</option>
+</select>
+
+<label>Формат видео</label>
+<select>
+<option>16:9 YouTube</option>
+<option>9:16 Instagram / TikTok</option>
+<option>1:1 Square</option>
+</select>
+
+<button disabled>СОЗДАТЬ AI ВИДЕО</button>
+<p>Тестовый режим. Генерация будет доступна после настройки безопасности.</p>
+</div>
+
+<div class="panel">
+<h2>PREMIUM</h2>
+<p>Платные пакеты кредитов — скоро.</p>
+</div>
+</main>
+
+<footer>
+© 2026 DILSHOD STUDIO AI VIDEO
+<br>Все права защищены.
+</footer>
+
+<script>
+async function checkServer(){
+const status=document.getElementById("status");
+try{
+const response=await fetch("/api/health");
+if(!response.ok) throw new Error();
+const data=await response.json();
+status.textContent=data.ok
+? "● Сервер онлайн"
+: "● Ошибка сервера";
+}catch(error){
+status.textContent="Сервер недоступен";
+}
+}
+checkServer();
+</script>
+</body>
+</html>
